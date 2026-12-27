@@ -35,6 +35,8 @@ use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+mod visibility;
+
 // ---- Buttons ---------------------------------------------------------------------------------
 const KEY_A: u64 = 1 << 0;
 const KEY_B: u64 = 1 << 1;
@@ -471,14 +473,22 @@ unsafe fn on_state(kind: usize, state: *mut NpadHandheldState, id: *const u32) {
         return;
     }
 
-    let since = RESULTS_SINCE.load(Ordering::Relaxed);
-    if since == 0 || !in_results() {
+    let since = RESULTS_SINCE.load(Ordering::Acquire);
+    if since == 0 || !visibility::live(now) {
         PEND[slot].store(0, Ordering::Relaxed);
         COMBO_PEND.store(0, Ordering::Relaxed);
         return;
     }
+    if ACTION.load(Ordering::Acquire) == ACT_RESTART {
+        hide_buttons(state, kind);
+        PEND[slot].store(0, Ordering::Relaxed);
+        return;
+    }
     let age = now.saturating_sub(since - 1);
     let ready = age >= MIN_RESULTS_MS.load(Ordering::Relaxed);
+    if !ready && combo_held(raw) && !combo_held(prev) {
+        visibility::note_early_combo();
+    }
 
     // Any shoulder button held on the results screen: keep A, B and Start away from the game. A lone
     // A press would advance the results screen and take its scene away before our call runs.
@@ -537,13 +547,13 @@ make_hook!(hook_joyright, 4, NpadHandheldState);
 make_hook!(hook_gc, 5, NpadGcState);
 
 fn install_hooks() {
-    let hooks: [usize; 6] = [
-        hook_fullkey as usize,
-        hook_handheld as usize,
-        hook_joydual as usize,
-        hook_joyleft as usize,
-        hook_joyright as usize,
-        hook_gc as usize,
+    let hooks: [*const c_void; 6] = [
+        hook_fullkey as *const c_void,
+        hook_handheld as *const c_void,
+        hook_joydual as *const c_void,
+        hook_joyleft as *const c_void,
+        hook_joyright as *const c_void,
+        hook_gc as *const c_void,
     ];
     for i in 0..6 {
         let mut addr: usize = 0;
@@ -555,7 +565,7 @@ fn install_hooks() {
             continue;
         }
         unsafe {
-            A64HookFunction(addr as *const c_void, hooks[i] as *const c_void, ORIG[i].as_ptr());
+            A64HookFunction(addr as *const c_void, hooks[i], ORIG[i].as_ptr());
         }
         log(&format!("hooked {}", KIND_NAMES[i]));
     }
@@ -570,7 +580,7 @@ fn load_config() {
                 if let (Some(key), Some(val)) = (parts.next(), parts.next()) {
                     if let Ok(n) = val.trim().parse::<u64>() {
                         match key.trim() {
-                            "min_results_ms" => MIN_RESULTS_MS.store(n, Ordering::Relaxed),
+                            "min_results_ms" => MIN_RESULTS_MS.store(n.max(3500), Ordering::Relaxed),
                             "start_hold_ms" => START_HOLD_MS.store(n, Ordering::Relaxed),
                             "hide_ms" => HIDE_MS.store(n, Ordering::Relaxed),
                             "enable_restart" => ENABLE_RESTART.store(n, Ordering::Relaxed),
@@ -609,7 +619,7 @@ fn load_config() {
 #[skyline::main(name = "results_control_v2")]
 pub fn main() {
     let _ = now_ms();
-    log("results_control_v2 loaded");
+    log("results_control_v2 loaded (visibility-02, 13.0.4)");
     std::thread::spawn(|| {
         // Wait for the game to finish starting up.
         std::thread::sleep(Duration::from_secs(20));
@@ -631,102 +641,37 @@ pub fn main() {
                 return;
             }
         };
-        let global = base + global_off;
-        log(&format!("game state global is at {}", gh(global, base)));
+        if pos != 0x14d4630 || global_off != visibility::STATE_GLOBAL || !unsafe { visibility::verified(base) } {
+            log("13.0.4 results code or table mismatch, staying idle");
+            return;
+        }
 
         let mut fm: usize = 0;
         unsafe {
             LookupSymbol(&mut fm, "_ZN3lib9SingletonIN3app14FighterManagerEE9instance_E\0".as_ptr());
         }
+        if fm == 0 {
+            log("FighterManager unavailable, staying idle");
+            return;
+        }
         FM_ADDR.store(fm, Ordering::Relaxed);
-        install_hooks();
+        BASE_ADDR.store(base, Ordering::Release);
+        let Some(events) = visibility::install(base) else {
+            log("could not install results update hook");
+            return;
+        };
         install_enq_hook(base);
+        install_hooks();
 
-        let table_expected = base + (TABLE_GHIDRA - GHIDRA_BASE);
-        let mut was_results = false;
-        let mut locked = false; // after a call, wait for the results screen to go away
-        let mut locked_at = 0u64;
         loop {
-            let results = unsafe { in_results() };
-            let now = now_ms();
-            if results && !was_results {
-                RESULTS_SINCE.store(now + 1, Ordering::Relaxed);
-                log("results screen began");
-                unsafe { log_region_diff("results began"); }
-            } else if !results && was_results {
-                RESULTS_SINCE.store(0, Ordering::Relaxed);
-                ACTION.store(ACT_NONE, Ordering::Relaxed);
-                locked = false;
-                log("results screen ended");
+            for event in events.try_iter() {
+                event.write_log();
             }
-            was_results = results;
-            if locked && now.saturating_sub(locked_at) > 8000 {
-                locked = false; // safety: never stay locked forever
-            }
-
             unsafe { watch_ids(); }
             let armed = ARMED_UNTIL.load(Ordering::Relaxed);
-            if armed != 0 && now + 1 > armed {
+            if armed != 0 && now_ms() + 1 > armed {
                 ARMED_UNTIL.store(0, Ordering::Relaxed);
                 log("REMATCH: the game never asked for a next scene in time; gave up");
-            }
-
-            let act = ACTION.load(Ordering::Relaxed);
-            if act != ACT_NONE {
-                if !results || locked {
-                    ACTION.store(ACT_NONE, Ordering::Relaxed);
-                } else {
-                    // Follow the chain, checking every step, then check it is the expected table.
-                    let mut obj = 0usize;
-                    let mut vtable = 0usize;
-                    unsafe {
-                        let l1 = *(global as *const usize);
-                        if plausible(l1) {
-                            let l2 = *(l1 as *const usize);
-                            if plausible(l2) {
-                                obj = *(l2 as *const usize);
-                                if plausible(obj) {
-                                    vtable = *(obj as *const usize);
-                                }
-                            }
-                        }
-                    }
-                    let (name, idx, expected) = if act == ACT_RESTART {
-                        ("RESTART", RESTART_INDEX, RESTART_GHIDRA)
-                    } else if act == ACT_REMATCH {
-                        ("REMATCH (leave results)", EXIT_INDEX, EXIT_GHIDRA)
-                    } else {
-                        ("EXIT TO STAGE SELECT", EXIT_INDEX, EXIT_GHIDRA)
-                    };
-                    if obj == 0 || vtable != table_expected {
-                        log(&format!("{}: game state object/table not as expected ({}); not calling", name, gh(vtable, base)));
-                    } else {
-                        let entry = unsafe { *((vtable + idx * 8) as *const usize) };
-                        if entry != base + (expected - GHIDRA_BASE) {
-                            log(&format!("{}: table entry is {} not the expected function; not calling", name, gh(entry, base)));
-                        } else {
-                            let (s1, s2) = unsafe { (*((obj + 0x128) as *const u64), *((obj + 0x130) as *const u64)) };
-                            let age = now.saturating_sub(RESULTS_SINCE.load(Ordering::Relaxed).saturating_sub(1));
-                            log(&format!("{}: calling table entry [{}] ({}) on object {:#x} | state pair {:#x} {:#x} | {} ms into results", name, idx, gh(entry, base), obj, s1, s2, age));
-                            let f: extern "C" fn(usize, usize, usize, usize, usize, usize, usize, usize) =
-                                unsafe { std::mem::transmute(entry) };
-                            unsafe { log_region_diff(name); }
-                            if act == ACT_REMATCH {
-                                if SNAP_OK.load(Ordering::Relaxed) != 1 {
-                                    log("REMATCH: no saved match request yet (start a match from character select first); doing nothing");
-                                    ACTION.store(ACT_NONE, Ordering::Relaxed);
-                                    continue;
-                                }
-                                ARMED_UNTIL.store(now + 12000 + 1, Ordering::Relaxed);
-                            }
-                            f(obj, 0, 0, 0, 0, 0, 0, 0);
-                            log(&format!("{}: call returned", name));
-                            locked = true;
-                            locked_at = now;
-                        }
-                    }
-                    ACTION.store(ACT_NONE, Ordering::Relaxed);
-                }
             }
             std::thread::sleep(Duration::from_millis(10));
         }

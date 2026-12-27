@@ -1,9 +1,15 @@
-# Kaggiguy's SSBU REMATCH Quality of Life Mod v1.0
+# Kaggiguy's SSBU REMATCH Quality of Life Mod v1.0.1
 
 Start-button skip, instant rematch and name tag swap for Super Smash Bros. Ultimate (Skyline plugins).
 
 Two small offline quality-of-life plugins for Super Smash Bros. Ultimate on a modded Switch.
-Tested on game version **13.0.4** only.
+For **offline play on Switch, game version 13.0.4 only**. This release does not add 13.0.5 support.
+
+## What's new in v1.0.1
+
+- Fixed the black background when entering the secret stage during the winner's grey stripes. Press the combo once and release it. If the stage is stopped, the plugin waits for it to resume.
+- Fixed the regular rematch combo triggering during a secret-stage fight. Rematch controls now apply only on the results screen.
+- The results plugin checks the expected 13.0.4 code and function table before installing its hooks. Tag Swap is unchanged.
 
 ## results_control_v2: rematch from the results screen
 
@@ -34,11 +40,11 @@ the next character select. Players can't share a tag. Works for one to four play
 
 ## Install
 
-Download the zips from the Releases page (not the source code).
+Download [Kaggiguys-QoL-Mod-v1.0.1.zip](https://github.com/kaggiguy/kaggiguys-qol-mod/releases/download/1.0.1/Kaggiguys-QoL-Mod-v1.0.1.zip). GitHub's automatic source archives do not contain the plugins.
 
-1. Copy the `atmosphere` folder from the zip onto the SD card (merge when asked).
-2. Plugins end up in `sd:/atmosphere/contents/01006A800016E000/romfs/skyline/plugins/`.
-3. Enjoy. Run it back! lol
+1. Close the game. If updating, back up the existing plugins and keep your settings files.
+2. Extract the ZIP and copy the `atmosphere` folder to the root of your SD card. Merge folders and replace matching files.
+3. Check that `libresults_control.nro` and `libtag_swap.nro` are in `sd:/atmosphere/contents/01006A800016E000/romfs/skyline/plugins/`. Avoid running a second copy of the results plugin under another name.
 
 ## Optional settings
 
@@ -46,7 +52,7 @@ Download the zips from the Releases page (not the source code).
 
 | Key | Default | Meaning |
 |---|---|---|
-| min_results_ms | 3500 | Ignore inputs for this long after results appear (too low can crash the game if you mash right as a match ends) |
+| min_results_ms | 3500 | Milliseconds before results shortcuts become available. Values below 3500 are raised to 3500 to prevent early restarts. |
 | start_hold_ms | 100 | How long Start must be held |
 | hide_ms | 1000 | How long the combo's buttons are hidden from the game |
 | enable_restart | 1 | Secret hidden-stage combo on/off |
@@ -56,11 +62,11 @@ Download the zips from the Releases page (not the source code).
 | swap_at_unlock | 1 | Internal: where the saved match request is swapped in |
 | restore_ids | 1 | Internal: safety net that restores fighter ids |
 
-Logs: `sd:/results_control_v2_log.txt` and `sd:/tag_swap_log.txt`. Send these with any bug report.
+The results log identifies this build as `visibility-02`. For bug reports, share the relevant lines from `sd:/results_control_v2_log.txt` or `sd:/tag_swap_log.txt` after removing any private player names.
 
 ## Known limits
 
-- 13.0.4 only. On another version the plugins check their addresses and stay idle instead of crashing.
+- Other game versions are unsupported and may crash. Use these plugins offline only.
 - Rematch repeats the **last match you started from character select**. If you have not started one
   since boot, it logs "no saved match request yet" and does nothing.
 - Tested with both plugins installed together on a Switch. Not yet tested: 5 or more human players.
@@ -69,10 +75,9 @@ Logs: `sd:/results_control_v2_log.txt` and `sd:/tag_swap_log.txt`. Send these wi
 
 ## Building from source
 
-`plugins/` holds both plugins, each its own cargo-skyline project (nightly Rust). In each plugin folder run
-`cargo skyline build --release`; the `.nro` ends up under `target/aarch64-skyline-switch/release/`. Set `const DIAG: bool = true;` in results_control_v2 for
-extra logging.
-Each plugin has its own `Cargo.toml`. Build with `cargo skyline build --release` inside the plugin folder. The results plugin's package name is `results_controlv2`, so the build produces `libresults_controlv2.nro`. The release zip ships it renamed to `libresults_control.nro`, so it replaces the older v1 plugin file instead of running next to it.
+Run `cargo skyline build --release` inside each project under `plugins/` using cargo-skyline and nightly Rust. Look in `target/aarch64-skyline-switch/release/` for the built files. Rename `libresults_controlv2.nro` to `libresults_control.nro` before installation. Keep the name `libtag_swap.nro`.
+
+The [source code for v1.0.1](https://github.com/kaggiguy/kaggiguys-qol-mod/tree/1.0.1) is available under the [AGPL-3.0 license](https://github.com/kaggiguy/kaggiguys-qol-mod/blob/1.0.1/LICENSE).
 
 ## Credits
 
@@ -82,3 +87,4 @@ Each plugin has its own `Cargo.toml`. Build with `cargo skyline build --release`
   results-screen check.
 - **ARCropolis** (Raytwo), **Skyline** (skyline-dev), **skyline-rs** and **smash-rs** crates.
 - Reverse engineering, testing and ideas: Kaggiguy.
+- Development included AI assistance from Claude and OpenAI Codex.
